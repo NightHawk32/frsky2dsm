@@ -2,7 +2,7 @@
 #include <math.h>
 
 LEDController::LEDController()
-    : _pin(0), _signalPresent(false), _binding(false),
+    : _pin(0), _signalPresent(false), _binding(false), _ledOn(false),
       _blinkCount(0), _blinkNext(0)
 {
 }
@@ -11,7 +11,8 @@ void LEDController::begin(uint8_t pin)
 {
     _pin = pin;
     pinMode(_pin, OUTPUT);
-    writeBrightness(0);
+    digitalWrite(_pin, HIGH); // active-LOW: off
+    _ledOn = false;
 }
 
 // ─── Public control ───────────────────────────────────────────────────────────
@@ -72,11 +73,18 @@ void LEDController::refresh()
 // ─── Private helpers ─────────────────────────────────────────────────────────
 
 // Write brightness 0–255 to the LED.
-// PC13 on the Black Pill is active-LOW, so we invert the value.
+// PC13 has no timer channel on the F401, so analogWrite() would only switch
+// the LED fully on/off.  Instead, software PWM is derived from micros();
+// this relies on refresh() being called every loop iteration.
+// PC13 on the Black Pill is active-LOW.
 void LEDController::writeBrightness(uint8_t brightness)
 {
-    // analogWrite with inverted polarity for active-LOW LED
-    analogWrite(_pin, 255 - brightness);
+    const uint32_t phase = micros() % LED_PWM_PERIOD_US;
+    const bool on = phase < ((uint32_t)brightness * LED_PWM_PERIOD_US) / 255u;
+    if (on != _ledOn) {
+        _ledOn = on;
+        digitalWrite(_pin, on ? LOW : HIGH);
+    }
 }
 
 // Return a sine-wave brightness value (0–255) based on the current time.
@@ -86,7 +94,8 @@ uint8_t LEDController::breathValue() const
 {
     const float phase = (float)(millis() % LED_BREATHE_PERIOD_MS)
                       / (float)LED_BREATHE_PERIOD_MS;          // 0.0 – 1.0
-    // sin goes from -1 to +1; shift to 0 – 1, scale to 4 – 255 (never fully off)
+    // sin goes from -1 to +1; shift to 0 – 1, square it as a rough gamma
+    // correction, then scale to 4 – 255 (never fully off)
     const float v = (sinf(phase * 2.0f * (float)M_PI) + 1.0f) * 0.5f;
-    return (uint8_t)(4 + v * 251.0f);
+    return (uint8_t)(4 + v * v * 251.0f);
 }

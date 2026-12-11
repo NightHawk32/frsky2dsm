@@ -13,9 +13,11 @@
 
 DSMXEncoder::DSMXEncoder()
     : _reader(nullptr), _led(nullptr),
-      _binding(false), _selectedModel(-2),
-      _modelChangeTarget(-1), _modelChangeCounter(-1)
+      _binding(false), _bootBind(false), _lastChBind(false), _selectedModel(-2),
+      _modelChangeTarget(-1), _modelChangeCounter(-1),
+      _haveChannels(false), _lastTxMs(0)
 {
+    memset(_channels, 0, sizeof(_channels));
 }
 
 void DSMXEncoder::begin(SBUSReader* reader, LEDController* led)
@@ -28,22 +30,50 @@ void DSMXEncoder::begin(SBUSReader* reader, LEDController* led)
 
 void DSMXEncoder::update()
 {
-    if (!_reader->isFrameReady()) return;
+    if (_reader->isFrameReady()) {
+        // Take a snapshot of the latest SBUS channel values
+        for (uint8_t i = 0; i < SBUS_CHANNELS; i++) {
+            _channels[i] = _reader->getChannel(i);
+        }
+        _haveChannels = true;
 
-    // Build a local snapshot of SBUS channel values
-    uint16_t ch[SBUS_CHANNELS];
-    for (uint8_t i = 0; i < SBUS_CHANNELS; i++) {
-        ch[i] = _reader->getChannel(i);
+        // Update model selection / bind using channel 7 (index MODEL_SELECT_CH)
+        refreshModel(_channels[MODEL_SELECT_CH]);
     }
 
-    // Update model selection using channel 7 (index MODEL_SELECT_CH)
-    refreshModel(ch[MODEL_SELECT_CH]);
+    const bool live = _haveChannels && _reader->hasSignal();
 
-    transmitFrame(ch);
+    // Stop transmitting on signal loss or SBUS failsafe so the RF module
+    // stops sending and the model's receiver enters its own failsafe.
+    // Exception: bind requested at power-up, which has to reach the module
+    // before SBUS is available.
+    if (!live && !_bootBind) return;
+
+    // SBUS arrives every 7-14 ms; the module expects a fixed, slower rate.
+    const uint32_t now = millis();
+    if (_lastTxMs != 0 && (now - _lastTxMs) < DSMX_FRAME_INTERVAL_MS) return;
+    _lastTxMs = now;
+
+    if (live) {
+        transmitFrame(_channels);
+    } else {
+        uint16_t neutral[SBUS_CHANNELS];
+        for (uint8_t i = 0; i < SBUS_CHANNELS; i++) neutral[i] = (SBUS_MIN + SBUS_MAX) / 2;
+        neutral[0] = SBUS_MIN;                          // throttle low
+        transmitFrame(neutral);
+    }
+}
+
+void DSMXEncoder::beginBindAtBoot()
+{
+    _bootBind = true;
+    setBinding(true);
+    update();                                           // first frame right away
 }
 
 void DSMXEncoder::setBinding(bool on)
 {
+    if (!on) _bootBind = false;
     if (_binding != on) {
         _binding = on;
         _led->setBinding(_binding);
@@ -84,26 +114,31 @@ void DSMXEncoder::transmitFrame(const uint16_t* sbusChannels)
 }
 
 // ─── Model selection ─────────────────────────────────────────────────────────
-// Channel 7 (MODEL_SELECT_CH) selects the model.
+// Channel 7 (MODEL_SELECT_CH) selects the model and requests bind.
 //
-// The SBUS range (172–1811) is mapped to 0–1535 after subtracting the
-// midpoint.  The absolute value is then divided into 10 model slots.
+// Lower half (centre down to SBUS_MIN): the distance below centre is divided
+// into 10 model slots, centre = model 0, full low = model 9.
 //
-// If the SBUS value is above SBUS_BIND_THRESHOLD (~1020), bind mode is
-// additionally activated via the channel position (mirrors PPM2DSM behaviour
-// where the positive half of the stick triggered bind).
+// Upper half above SBUS_BIND_THRESHOLD: bind request.  The model selection is
+// left unchanged while the channel is in the bind position.  Bind is
+// edge-triggered so the KEY button can still toggle bind independently.
 void DSMXEncoder::refreshModel(uint16_t sbusModelCh)
 {
-    // Map full SBUS range to ±range around centre (equivalent to PPM µs logic)
-    const int16_t centre  = (SBUS_MIN + SBUS_MAX) / 2;              // ~992
-    const int16_t halfRange = (SBUS_MAX - SBUS_MIN) / 2;            // ~820
+    const bool chBind = (sbusModelCh > SBUS_BIND_THRESHOLD);
+    if (chBind != _lastChBind) {
+        _lastChBind = chBind;
+        setBinding(chBind);
+    }
+    if (chBind) return;
+
+    const int16_t centre    = (SBUS_MIN + SBUS_MAX) / 2;            // ~991
+    const int16_t halfRange = (SBUS_MAX - SBUS_MIN) / 2;            // ~819
 
     int16_t clamped = (int16_t)sbusModelCh;
     if (clamped < SBUS_MIN) clamped = SBUS_MIN;
-    if (clamped > SBUS_MAX) clamped = SBUS_MAX;
 
-    // Absolute distance from centre → 0 = centre, halfRange = extremes
-    const int16_t dist = abs(clamped - centre);
+    // Distance below centre → 0 = centre, halfRange = full low
+    const int16_t dist = (clamped < centre) ? (centre - clamped) : 0;
 
     // Map distance to model index 0–9
     int8_t model = (int8_t)((int32_t)dist * 10 / halfRange);
@@ -114,11 +149,6 @@ void DSMXEncoder::refreshModel(uint16_t sbusModelCh)
     if (_modelChangeCounter == -1) {
         // Very first frame – commit immediately
         commitModel(model);
-        // Detect "corners" bind: above bind threshold on first frame
-        if (sbusModelCh > SBUS_BIND_THRESHOLD && !_binding) {
-            _binding = true;
-            _led->setBinding(true);
-        }
     } else if (model == _selectedModel) {
         // Already on this model – nothing to do
         _modelChangeTarget  = model;
@@ -132,13 +162,6 @@ void DSMXEncoder::refreshModel(uint16_t sbusModelCh)
     } else {
         // Counter reached 0 – commit
         commitModel(model);
-    }
-
-    // Bind-via-channel: high half of ch7 activates bind
-    const bool chBind = (sbusModelCh > SBUS_BIND_THRESHOLD);
-    if (chBind != _binding && _modelChangeCounter != -1) {
-        _binding = chBind;
-        _led->setBinding(_binding);
     }
 }
 

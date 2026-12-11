@@ -1,11 +1,12 @@
 /*
  * SBUS to DSMX bridge firmware.
  *
- * Target board : STM32F411CE Black Pill
+ * Target board : STM32F401CCU6 Black Pill
  * SBUS in      : PA10 (USART1 RX, hardware-inverted) - 100000 baud, 8E2
  * DSMX out     : PA2  (USART2 TX)                    - 125000 baud
  * Onboard LED  : PC13 (active LOW) - breathes on valid signal, blinks in bind
- * Onboard KEY  : PA0  (active LOW, internal pull-up) - toggles bind mode
+ * Onboard KEY  : PA0  (active LOW, internal pull-up) - held at power-up: bind
+ *                (the DX5e module binds only at its own power-up); press: toggle bind
  */
 
 #include <Arduino.h>
@@ -38,6 +39,13 @@ void setup()
 
     // DSMX transmitter (USART2, PA2)
     dsmxEncoder.begin(&sbusReader, &led);
+
+    // KEY held at power-up: bind from the first frame.  The RF module powers up
+    // together with the board and only evaluates the bind bit at power-up.
+    if (digitalRead(KEY_PIN) == LOW) {
+        keyLastState = LOW;          // this press must not toggle bind off again
+        dsmxEncoder.beginBindAtBoot();
+    }
 }
 
 // ─── loop ────────────────────────────────────────────────────────────────────

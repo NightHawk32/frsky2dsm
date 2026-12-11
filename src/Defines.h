@@ -15,10 +15,12 @@
 #define DSMX_RX_PIN     PA3     // USART2 RX (unused, but required to instantiate the port)
 #define DSMX_TX_PIN     PA2     // USART2 TX
 #define DSMX_BAUD       125000
+// Interval between DSMX frames sent to the RF module (ms)
+#define DSMX_FRAME_INTERVAL_MS  22
 
 extern HardwareSerial dsmxSerial;
 
-// ---- Onboard peripherals (STM32F411 Black Pill) ----
+// ---- Onboard peripherals (STM32F401CC Black Pill) ----
 // LED on PC13 is active LOW (LED on = LOW)
 #define LED_PIN         PC13
 // KEY button on PA0 is active LOW (pressed = LOW), use INPUT_PULLUP
@@ -39,8 +41,9 @@ extern HardwareSerial dsmxSerial;
 // ---- Model selection logic ----
 // Number of consecutive SBUS frames with the same model before a switch is committed
 #define MODEL_CHANGE_FRAMES 20
-// SBUS midpoint used as bind threshold (maps to ~1550 µs)
-#define SBUS_BIND_THRESHOLD 1020   // SBUS value above which bind mode is active via ch7
+// Ch7 above this value requests bind; at or below it selects the model
+// (slightly above the SBUS midpoint of ~991 to give a dead band at centre)
+#define SBUS_BIND_THRESHOLD 1020
 
 // ---- Signal-loss timeout ----
 // If no valid SBUS frame is received within this time (ms), signal is considered lost

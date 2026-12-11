@@ -2,7 +2,7 @@
 
 SBUSReader::SBUSReader()
     : _bufLen(0), _lastByteMs(0), _lastValidFrameMs(0),
-      _frameReady(false), _flags(0)
+      _frameReady(false), _hadValidFrame(false), _flags(0)
 {
     memset(_channels, 0, sizeof(_channels));
 }
@@ -62,7 +62,7 @@ uint8_t SBUSReader::getFlags() const
 
 bool SBUSReader::hasSignal() const
 {
-    return (millis() - _lastValidFrameMs) < SIGNAL_TIMEOUT_MS;
+    return _hadValidFrame && (millis() - _lastValidFrameMs) < SIGNAL_TIMEOUT_MS;
 }
 
 void SBUSReader::decodeChannels(const uint8_t* data)
@@ -96,17 +96,26 @@ void SBUSReader::processBuffer()
         return;
     }
 
-    // Basic frame validation: start byte and standard end byte.
-    // Some receivers may emit 0x04/0x14 variants, but 0x00 is expected here.
-    if (_buf[24] != SBUS_END_BYTE) {
+    // Frame validation: standard end byte or one of the SBUS2 variants.
+    const uint8_t end = _buf[24];
+    if (end != SBUS_END_BYTE && (end & SBUS2_END_MASK) != SBUS2_END_BYTE) {
+        _bufLen = 0;
+        return;
+    }
+
+    _flags = _buf[23];
+
+    // In failsafe the channel values are not from the pilot; drop the frame
+    // so hasSignal() times out and DSMX output stops.
+    if (_flags & SBUS_FLAG_FAILSAFE) {
         _bufLen = 0;
         return;
     }
 
     decodeChannels(_buf + 1);
-    _flags = _buf[23];
 
     _frameReady = true;
+    _hadValidFrame = true;
     _lastValidFrameMs = millis();
     _bufLen = 0;
 }
